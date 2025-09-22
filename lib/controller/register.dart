@@ -118,7 +118,7 @@ class ApiService_register {
     required String phone,
     required String email,
     required BuildContext context,
-    required String phoneCode,
+    required phoneCode,
     String? inviter,
     String? ip,
   }) async {
@@ -137,7 +137,7 @@ class ApiService_register {
       String formatPhone(String phone) {
         String cleaned = phone.replaceAll(RegExp(r'\D'), '');
         if (cleaned.startsWith('0')) {
-          cleaned = '20' + cleaned.substring(1);
+          cleaned = '20${cleaned.substring(1)}';
         }
         return cleaned;
       }

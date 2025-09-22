@@ -11,6 +11,8 @@ import 'package:okardcare/utils/toast_helper.dart';
 import 'package:provider/provider.dart';
 
 class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+
   @override
   _LoginPageState createState() => _LoginPageState();
 }
@@ -128,16 +130,16 @@ class _LoginPageState extends State<LoginPage> {
     });
   }
 
-  Future<void> _handleOtpPatient() async {
-    final otpsuccess = await ApiService_Login.verifyOtp(
+  Future<void> _verifyOtpPatient() async {
+    await ApiService_Login.verifyOtp(
       otp: _otpControllers.map((c) => c.text).join(),
       input: _phoneController.text,
       context: context,
     );
   }
 
-  Future<void> _handleOtpDoctor() async {
-    final otpsuccess = await ApiService_Login.verifyOtpDoctor(
+  Future<void> _verifyOtpDoctor() async {
+    await ApiService_Login.verifyOtpDoctor(
       otp: _otpControllers.map((c) => c.text).join(),
       input: _phoneController.text,
       context: context,
@@ -159,6 +161,9 @@ class _LoginPageState extends State<LoginPage> {
                     _showOtpField = false;
                     _showPhoneField = true;
                     _otpTimer?.cancel();
+                    for (final controller in _otpControllers) {
+                      controller.clear();
+                    }
                   });
                 },
               )
@@ -414,8 +419,8 @@ class _LoginPageState extends State<LoginPage> {
                                         : await _RequestNewOtpPatient();
                                   } else {
                                     isDoctor
-                                        ? await _handleOtpDoctor()
-                                        : await _handleOtpPatient();
+                                        ? await _verifyOtpDoctor()
+                                        : await _verifyOtpPatient();
                                   }
                                 } else {
                                   isDoctor
@@ -528,7 +533,10 @@ class _LoginPageState extends State<LoginPage> {
                                   child: OutlinedButton.icon(
                                     onPressed: () async {
                                       final userCredential =
-                                          await GoogleLogin.signInWithGoogle();
+                                          await GoogleLogin.signInWithGoogle(
+                                            context,
+                                          );
+                                      print("userCredential $userCredential");
                                       if (userCredential != null) {
                                         print(
                                           "Google Sign-In success: ${userCredential.user?.email}",

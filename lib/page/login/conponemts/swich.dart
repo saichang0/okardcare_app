@@ -12,14 +12,14 @@ class ToggleSwitch extends StatelessWidget {
   final Color? inactiveTextColor;
 
   const ToggleSwitch({
-    Key? key,
+    super.key,
     required this.options,
     this.width,
     this.activeColor,
     this.inactiveColor,
     this.activeTextColor,
     this.inactiveTextColor,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

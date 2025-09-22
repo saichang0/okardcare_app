@@ -7,13 +7,17 @@ import 'package:okardcare/model/toggle_provider.dart';
 import 'package:okardcare/page/home/home.dart';
 import 'package:okardcare/page/login/login.dart';
 import 'package:okardcare/page/login/register.dart';
+import 'package:okardcare/services/http_service.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+
+  // Initialize HTTP Service with cookie management
+  await HttpService.instance.init();
+
   runApp(
     MultiProvider(
       providers: [
@@ -93,39 +97,50 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _checkAuth() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('authpatient_token');
+    print("🔍 Starting authentication check...");
 
     await Future.delayed(const Duration(seconds: 2));
 
-    if (token == null) {
-      if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
-      return;
-    }
-
     try {
-      final parts = token.split('.');
-      if (parts.length != 3) {
-        if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
-        return;
-      }
+      // Check if auth_token cookie exists
+      final hasAuthToken = await HttpService.instance.hasAuthToken();
 
-      final payload = json.decode(
-        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
-      );
+      if (hasAuthToken) {
+        print('✅ auth_token cookie found, navigating to home');
 
-      final exp = payload['exp'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(payload['exp'] * 1000)
-          : null;
+        // Optional: Get the token value to verify it's valid
+        final token = await HttpService.instance.getAuthToken();
+        if (token != null) {
+          try {
+            // Decode JWT to check expiration (optional)
+            final parts = token.split('.');
+            if (parts.length == 3) {
+              final payload = json.decode(
+                utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+              );
+              final exp = payload['exp'] != null
+                  ? DateTime.fromMillisecondsSinceEpoch(payload['exp'] * 1000)
+                  : null;
 
-      if (exp == null || exp.isBefore(DateTime.now())) {
-        prefs.remove('authpatient_token');
-        if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
-      } else {
+              if (exp != null && exp.isBefore(DateTime.now())) {
+                print('⚠️ Token expired, clearing cookies and going to login');
+                await HttpService.instance.clearCookies();
+                if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
+                return;
+              }
+            }
+          } catch (e) {
+            print('⚠️ Error decoding token, but proceeding to home: $e');
+          }
+        }
+
         if (mounted) context.read<RouterProvider>().goTo('/HomePage');
+      } else {
+        print('❌ No auth_token cookie found, navigating to login');
+        if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
       }
     } catch (e) {
-      prefs.remove('authpatient_token');
+      print('❌ Error checking authentication: $e');
       if (mounted) context.read<RouterProvider>().goTo('/LoginPage');
     }
   }

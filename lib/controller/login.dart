@@ -1,10 +1,11 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:okardcare/const/api_const.dart';
 import 'package:okardcare/page/home/home.dart';
+import 'package:okardcare/services/http_service.dart';
 import 'package:okardcare/utils/toast_helper.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class ApiService_Login {
   static const Duration _timeout = Duration(seconds: 30);
@@ -26,8 +27,11 @@ class ApiService_Login {
         print("📧 Sending login request with Email: ${body['email']}");
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 10 ||
-            !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
+        String formattedPhone = cleanedPhone.startsWith('20')
+            ? cleanedPhone
+            : '20$cleanedPhone';
+        if (formattedPhone.length < 10 ||
+            !['20'].any((prefix) => formattedPhone.startsWith(prefix))) {
           ToastHelper.showError(
             context,
             "Error",
@@ -35,12 +39,11 @@ class ApiService_Login {
           );
           return false;
         }
-        body = {'phone': cleanedPhone};
+        body = {'phone': formattedPhone};
         print("📱 Sending login request with Phone: ${body['phone']}");
       }
 
       final url = Uri.parse('${ApiConstants.baseUrl}/patients/login');
-
       final response = await http
           .post(
             url,
@@ -97,12 +100,15 @@ class ApiService_Login {
       final bool isEmail = emailRegex.hasMatch(input.trim());
 
       Map<String, dynamic> body;
+      late Uri url;
+
       if (isEmail) {
         body = {'email': input.trim().toLowerCase()};
+        url = Uri.parse('${ApiConstants.baseUrl}/patients/generate-otp');
         print("📧 Sending login request with Email: ${body['email']}");
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 8 ||
+        if (cleanedPhone.length < 10 ||
             !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
           ToastHelper.showError(
             context,
@@ -112,12 +118,9 @@ class ApiService_Login {
           return false;
         }
         body = {'phone': cleanedPhone};
+        url = Uri.parse('${ApiConstants.baseUrl}/patients/sms/generate-otp');
         print("📱 Sending login request with Phone: ${body['phone']}");
       }
-
-      final url = Uri.parse(
-        '${ApiConstants.baseUrl}/patients/sms/generate-otp',
-      );
 
       final response = await http
           .post(
@@ -134,13 +137,6 @@ class ApiService_Login {
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = json.decode(response.body);
-        final token = data['data']?['token'];
-
-        if (token != null && token.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('auth_token', token);
-        }
-
         ToastHelper.showSuccess(
           context,
           isEmail
@@ -183,11 +179,10 @@ class ApiService_Login {
 
       Map<String, dynamic> body;
       if (isEmail) {
-        body = {'email': input.trim().toLowerCase(), 'otp': otp.trim()};
-        print("📧 Verifying OTP for Email: ${body['email']}");
+        body = {'email': input.trim().toLowerCase(), 'otpCode': otp.trim()};
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 8 ||
+        if (cleanedPhone.length < 10 ||
             !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
           ToastHelper.showError(
             context,
@@ -197,33 +192,25 @@ class ApiService_Login {
           return false;
         }
         body = {'phone': cleanedPhone, 'otpCode': otp.trim()};
-        print("📱 Verifying OTP for Phone: ${body['phone']}");
-        print("🔢 OTP: ${body['otpCode']}");
       }
 
-      final url = Uri.parse('${ApiConstants.baseUrl}/patients/verify-otp');
-      final response = await http
-          .post(
-            url,
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
-            body: json.encode(body),
-          )
-          .timeout(_timeout);
+      // ✅ Use the global HttpService instance
+      final dio = HttpService.instance.dio;
 
-      print("Response Body: ${response.body}");
+      final response = await dio.post(
+        '${ApiConstants.baseUrl}/patients/verify-otp',
+        data: body,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+        ),
+      );
+
+      print("Response Body: ${response.data}");
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = json.decode(response.body);
-        final token = data['data']?['token'];
-
-        if (token != null && token.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('authpatient_token', token);
-        }
-
         ToastHelper.showSuccess(
           context,
           "Success",
@@ -231,17 +218,18 @@ class ApiService_Login {
               ? "OTP verified for your email"
               : "OTP verified for your phone number",
         );
+
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(builder: (_) => const HomePage()),
         );
         return true;
       } else {
-        final errorData = json.decode(response.body);
+        // Return false for other status codes
         ToastHelper.showError(
           context,
           "Error",
-          errorData['message'] ?? "Invalid OTP. Please try again.",
+          "OTP verification failed. Please try again.",
         );
         return false;
       }
@@ -265,7 +253,6 @@ class ApiService_Login {
       final emailRegex = RegExp(
         r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$',
       );
-
       final bool isEmail = emailRegex.hasMatch(input.trim());
 
       Map<String, dynamic> body;
@@ -274,8 +261,11 @@ class ApiService_Login {
         print("📧 Sending doctor login request with Email: ${body['email']}");
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 10 ||
-            !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
+        String formattedPhone = cleanedPhone.startsWith('20')
+            ? cleanedPhone
+            : '20$cleanedPhone';
+        if (formattedPhone.length < 10 ||
+            !['20'].any((prefix) => formattedPhone.startsWith(prefix))) {
           ToastHelper.showError(
             context,
             "Error",
@@ -283,12 +273,10 @@ class ApiService_Login {
           );
           return false;
         }
-        body = {'phone': cleanedPhone};
-        print("📱 Sending doctor login request with Phone: ${body['phone']}");
+        body = {'phone': formattedPhone};
+        print("📱 Sending login request with Phone: ${body['phone']}");
       }
-
       final url = Uri.parse('${ApiConstants.baseUrl}/doctors/login');
-
       final response = await http
           .post(
             url,
@@ -347,13 +335,14 @@ class ApiService_Login {
       final bool isEmail = emailRegex.hasMatch(input.trim());
 
       Map<String, dynamic> body;
+      late Uri url;
       if (isEmail) {
         body = {'email': input.trim().toLowerCase()};
+        url = Uri.parse('${ApiConstants.baseUrl}/doctors/generate-otp');
         print("📧 Sending doctor login request with Email: ${body['email']}");
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 8 ||
-            !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
+        if (cleanedPhone.length == 10) {
           ToastHelper.showError(
             context,
             "Error",
@@ -362,10 +351,9 @@ class ApiService_Login {
           return false;
         }
         body = {'phone': cleanedPhone};
+        url = Uri.parse('${ApiConstants.baseUrl}/doctors/generate-otp');
         print("📱 Sending login request with Phone: ${body['phone']}");
       }
-
-      final url = Uri.parse('${ApiConstants.baseUrl}/doctors/generate-otp');
 
       final response = await http
           .post(
@@ -382,13 +370,6 @@ class ApiService_Login {
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = json.decode(response.body);
-        final token = data['data']?['token'];
-
-        if (token != null && token.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('auth_token', token);
-        }
-
         ToastHelper.showSuccess(
           context,
           isEmail
@@ -396,7 +377,6 @@ class ApiService_Login {
               : "We have sent an OTP to your phone number",
           data['message'] ?? "Login successful",
         );
-
         return true;
       } else {
         final errorData = json.decode(response.body);
@@ -431,11 +411,11 @@ class ApiService_Login {
 
       Map<String, dynamic> body;
       if (isEmail) {
-        body = {'email': input.trim().toLowerCase(), 'otp': otp.trim()};
+        body = {'email': input.trim().toLowerCase(), 'otpCode': otp.trim()};
         print("📧 Verifying OTP for Email: ${body['email']}");
       } else {
         final cleanedPhone = input.replaceAll(RegExp(r'\D'), '');
-        if (cleanedPhone.length < 8 ||
+        if (cleanedPhone.length < 10 ||
             !['5', '2', '8', '7', '9'].contains(cleanedPhone[0])) {
           ToastHelper.showError(
             context,
@@ -445,33 +425,24 @@ class ApiService_Login {
           return false;
         }
         body = {'phone doctor': cleanedPhone, 'otpCode': otp.trim()};
-        print("📱 Verifying OTP for Phone: ${body['phone']}");
-        print("🔢 OTP: ${body['otpCode']}");
       }
 
-      final url = Uri.parse('${ApiConstants.baseUrl}/doctors/verify-otp');
-      final response = await http
-          .post(
-            url,
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
-            body: json.encode(body),
-          )
-          .timeout(_timeout);
+      final dio = HttpService.instance.dio;
 
-      print("Response doctor Body: ${response.body}");
+      final response = await dio.post(
+        '${ApiConstants.baseUrl}/doctors/verify-otp',
+        data: body,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+        ),
+      );
+
+      print("Response Body: ${response.data}");
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = json.decode(response.body);
-        final token = data['data']?['token'];
-
-        if (token != null && token.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('authdoctor_token', token);
-        }
-
         ToastHelper.showSuccess(
           context,
           "Success",
@@ -487,7 +458,7 @@ class ApiService_Login {
         }
         return true;
       } else {
-        final errorData = json.decode(response.body);
+        final errorData = json.decode(response.data);
         ToastHelper.showError(
           context,
           "Error",

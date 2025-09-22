@@ -87,7 +87,6 @@ class _ToastWidget extends StatefulWidget {
   final Duration duration;
 
   const _ToastWidget({
-    Key? key,
     required this.title,
     required this.message,
     required this.backgroundColor,
@@ -96,7 +95,7 @@ class _ToastWidget extends StatefulWidget {
     required this.iconColor,
     required this.onClose,
     required this.duration,
-  }) : super(key: key);
+  });
 
   @override
   State<_ToastWidget> createState() => _ToastWidgetState();

@@ -1,13 +1,17 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:intl_phone_field/intl_phone_field.dart';
 import 'package:okardcare/const/color_data.dart';
 import 'package:okardcare/controller/google_login.dart';
 import 'package:okardcare/controller/register.dart';
 import 'package:okardcare/model/toggle_provider.dart';
-import 'package:okardcare/page/login/conponemts/search_country.dart';
 import 'package:provider/provider.dart';
-import 'package:okardcare/const/country_data.dart';
 import 'package:okardcare/model/router_provider.dart';
 import 'package:okardcare/page/login/conponemts/swich.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class RegisterPage extends StatefulWidget {
   const RegisterPage({super.key});
@@ -17,23 +21,25 @@ class RegisterPage extends StatefulWidget {
 }
 
 class _RegisterPageState extends State<RegisterPage> {
+  // final _formKey = GlobalKey<FormState>();
+
   final TextEditingController _firstNameController = TextEditingController();
   final TextEditingController _lastNameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _referralController = TextEditingController();
 
-  CountryData? selectedCountry;
-  CountryData? detectedCountry;
   bool isLoading = true;
   bool isRegistering = false;
-  List<CountryData> orderedCountries = [];
   bool _agreeToTerms = false;
   String selectedUserType = 'Patient';
+  String? _initialCountryCode;
+  String? selectedDialCode;
 
   @override
   void initState() {
     super.initState();
+    _setupCountry();
   }
 
   @override
@@ -46,8 +52,222 @@ class _RegisterPageState extends State<RegisterPage> {
     super.dispose();
   }
 
+  // Enhanced country setup with multiple fallback methods
+  Future<void> _setupCountry() async {
+    try {
+      setState(() => isLoading = true);
+
+      // 1. Try to load saved country first
+      final savedCountry = await _loadSavedCountry();
+      print("Saved country: $savedCountry");
+
+      if (savedCountry != null && savedCountry.isNotEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _initialCountryCode = savedCountry;
+          isLoading = false;
+        });
+        return;
+      }
+
+      // 2. Try multiple IP-based detection services
+      String? ipCountry = await _detectCountryFromMultipleSources();
+      print("IP detected country: $ipCountry");
+
+      if (ipCountry != null && ipCountry.isNotEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _initialCountryCode = ipCountry;
+          isLoading = false;
+        });
+        await _saveCountry(ipCountry);
+        return;
+      }
+
+      // 3. Fallback to device locale
+      final deviceIso = _getDeviceCountryCode();
+      print("Device locale country: $deviceIso");
+
+      if (!mounted) return;
+      setState(() {
+        _initialCountryCode = deviceIso;
+        isLoading = false;
+      });
+      await _saveCountry(deviceIso);
+    } catch (e) {
+      print("Error in _setupCountry: $e");
+      // Final fallback
+      if (!mounted) return;
+      setState(() {
+        _initialCountryCode = 'US';
+        isLoading = false;
+      });
+    }
+  }
+
+  // Try multiple IP geolocation services for better reliability
+  Future<String?> _detectCountryFromMultipleSources() async {
+    final services = [
+      _getCountryFromIpApi,
+      _getCountryFromIpInfo,
+      _getCountryFromIpGeolocation,
+      _getCountryFromHttpBin,
+    ];
+
+    for (final service in services) {
+      try {
+        final result = await service();
+        if (result != null && result.isNotEmpty && result.length == 2) {
+          print("Successfully detected country: $result");
+          return result.toUpperCase();
+        }
+      } catch (e) {
+        print("Service failed: $e");
+        continue;
+      }
+    }
+    return null;
+  }
+
+  // Service 1: ipapi.co (your current one, but improved)
+  Future<String?> _getCountryFromIpApi() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse("https://ipapi.co/json/"),
+            headers: {'User-Agent': 'Flutter App'},
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final countryCode = data['country_code'] as String?;
+
+        // Check if we hit rate limit
+        if (data['error'] != null) {
+          print("ipapi.co error: ${data['error']}");
+          return null;
+        }
+
+        return countryCode;
+      }
+    } catch (e) {
+      print("ipapi.co failed: $e");
+    }
+    return null;
+  }
+
+  // Service 2: ipinfo.io
+  Future<String?> _getCountryFromIpInfo() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse("https://ipinfo.io/json"),
+            headers: {'User-Agent': 'Flutter App'},
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['country'] as String?;
+      }
+    } catch (e) {
+      print("ipinfo.io failed: $e");
+    }
+    return null;
+  }
+
+  // Service 3: ip-api.com
+  Future<String?> _getCountryFromIpGeolocation() async {
+    try {
+      final response = await http
+          .get(Uri.parse("http://ip-api.com/json/?fields=countryCode"))
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['countryCode'] as String?;
+      }
+    } catch (e) {
+      print("ip-api.com failed: $e");
+    }
+    return null;
+  }
+
+  // Service 4: httpbin.org (as last resort)
+  Future<String?> _getCountryFromHttpBin() async {
+    try {
+      final response = await http
+          .get(Uri.parse("https://httpbin.org/ip"))
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final ip = data['origin'] as String?;
+
+        if (ip != null) {
+          // Use the IP with another service
+          final geoResponse = await http
+              .get(Uri.parse("https://ipapi.co/$ip/json/"))
+              .timeout(const Duration(seconds: 10));
+
+          if (geoResponse.statusCode == 200) {
+            final geoData = jsonDecode(geoResponse.body);
+            return geoData['country_code'] as String?;
+          }
+        }
+      }
+    } catch (e) {
+      print("httpbin.org method failed: $e");
+    }
+    return null;
+  }
+
+  // Get country code from device locale
+  String _getDeviceCountryCode() {
+    try {
+      // Try to get country from platform locale
+      final locale = Platform.localeName; // e.g., "en_US" or "la_LA"
+      final parts = locale.split('_');
+
+      if (parts.length > 1) {
+        return parts[1].toUpperCase(); // Return "US" or "LA"
+      }
+
+      // Fallback to window locale
+      final windowLocale = WidgetsBinding.instance.window.locale;
+      return windowLocale.countryCode ?? 'US';
+    } catch (e) {
+      print("Error getting device country: $e");
+      return 'US';
+    }
+  }
+
+  Future<void> _saveCountry(String countryIso) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString("default_country", countryIso.toUpperCase());
+      print("Saved country: $countryIso");
+    } catch (e) {
+      print("Error saving country: $e");
+    }
+  }
+
+  Future<String?> _loadSavedCountry() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString("default_country");
+    } catch (e) {
+      print("Error loading saved country: $e");
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_initialCountryCode == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
@@ -142,12 +362,18 @@ class _RegisterPageState extends State<RegisterPage> {
               const SizedBox(height: 20),
               _buildLabel('Phone', isRequired: true),
               const SizedBox(height: 4),
-              InputDecorator(
+              IntlPhoneField(
+                controller: _phoneController,
+                initialCountryCode: _initialCountryCode,
                 decoration: InputDecoration(
+                  hintText: '207799xxxx',
                   hintStyle: const TextStyle(color: Colors.grey, fontSize: 16),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 5,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(28),
+                    borderSide: const BorderSide(
+                      color: Colors.grey,
+                      width: 1.5,
+                    ),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(28),
@@ -163,102 +389,39 @@ class _RegisterPageState extends State<RegisterPage> {
                       width: 1.5,
                     ),
                   ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(28),
-                    borderSide: const BorderSide(
-                      color: AppBorder.borderColor,
-                      width: 1.5,
-                    ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 16,
                   ),
                 ),
-                child: Row(
-                  children: [
-                    GestureDetector(
-                      onTap: () async {
-                        final selectedCountry =
-                            await showModalBottomSheet<CountryData>(
-                              context: context,
-                              isScrollControlled: true,
-                              shape: const RoundedRectangleBorder(
-                                borderRadius: BorderRadius.vertical(
-                                  top: Radius.circular(20),
-                                ),
-                              ),
-                              builder: (context) => const SearchCountry(),
-                            );
-
-                        if (selectedCountry != null) {
-                          print("User selected: ${selectedCountry.name}");
-                          // TODO: save it in your form
-                        }
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 16, right: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (isLoading)
-                              const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Color(0xFF2D8B7B),
-                                ),
-                              )
-                            else ...[
-                              Text(
-                                selectedCountry?.flag ?? '🇱🇦',
-                                style: const TextStyle(fontSize: 20),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                selectedCountry?.dialCode ?? '+856',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(width: 4),
-                            const Icon(
-                              Icons.keyboard_arrow_down,
-                              color: Colors.grey,
-                              size: 20,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Container(
-                      height: 30,
-                      width: 1,
-                      color: Colors.grey.shade300,
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _phoneController,
-                        textAlignVertical: TextAlignVertical.center,
-                        textAlign: TextAlign.start,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          hintText: '207799xxxx',
-                          hintStyle: TextStyle(
-                            color: Colors.grey,
-                            fontSize: 16,
-                          ),
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                autovalidateMode: AutovalidateMode.disabled,
+                showCountryFlag: true,
+                dropdownTextStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
                 ),
+                flagsButtonPadding: const EdgeInsets.only(left: 16, right: 8),
+                dropdownIconPosition: IconPosition.trailing,
+                dropdownIcon: const Icon(
+                  Icons.keyboard_arrow_down,
+                  color: Colors.grey,
+                  size: 20,
+                ),
+                showDropdownIcon: true,
+                onChanged: (phone) {
+                  selectedDialCode = phone.countryCode;
+                  print("Full phone: ${phone.completeNumber}");
+                  print("Dial code: $selectedDialCode");
+                },
+                onCountryChanged: (country) async {
+                  selectedDialCode = country.dialCode;
+                  print(
+                    'Country changed to: ${country.name} (${country.code})',
+                  );
+                  await _saveCountry(country.code); // save for next app launch
+                },
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 8),
               _buildLabel('Email', isRequired: true),
               const SizedBox(height: 4),
               _buildTextField(
@@ -329,7 +492,7 @@ class _RegisterPageState extends State<RegisterPage> {
                                     phone: _phoneController.text.trim(),
                                     email: _emailController.text.trim(),
                                     inviter: _referralController.text.trim(),
-                                    phoneCode: selectedCountry!.dialCode,
+                                    phoneCode: selectedDialCode,
                                     context: context,
                                   );
                                 } else {
@@ -339,14 +502,15 @@ class _RegisterPageState extends State<RegisterPage> {
                                     phone: _phoneController.text.trim(),
                                     email: _emailController.text.trim(),
                                     inviter: _referralController.text.trim(),
-                                    phoneCode: selectedCountry?.dialCode,
+                                    phoneCode: selectedDialCode,
                                     context: context,
                                   );
                                 }
-                                print('countryCode = ${selectedCountry?.code}');
+                                print("phonecode $selectedDialCode");
                               } finally {
-                                if (mounted)
+                                if (mounted) {
                                   setState(() => isRegistering = false);
+                                }
                               }
                             },
                       style: ElevatedButton.styleFrom(
@@ -407,7 +571,9 @@ class _RegisterPageState extends State<RegisterPage> {
                 height: 52,
                 child: OutlinedButton.icon(
                   onPressed: () async {
-                    final userCredential = await GoogleLogin.signInWithGoogle();
+                    final userCredential = await GoogleLogin.signInWithGoogle(
+                      context,
+                    );
                     if (userCredential != null) {
                       print(
                         "Google Sign-Up success: ${userCredential.user?.email}",

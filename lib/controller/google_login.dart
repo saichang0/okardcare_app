@@ -1,11 +1,15 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:okardcare/const/api_const.dart';
+import 'package:okardcare/page/home/home.dart';
+import 'package:okardcare/services/http_service.dart';
 
 class GoogleLogin {
-  static Future<UserCredential?> signInWithGoogle() async {
+  static Future<UserCredential?> signInWithGoogle(BuildContext context) async {
     try {
       final GoogleSignIn googleSignIn = GoogleSignIn(
         scopes: ['email', 'profile'],
@@ -13,6 +17,7 @@ class GoogleLogin {
       await googleSignIn.signOut();
 
       final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
+      print("user $googleUser");
       if (googleUser == null) return null;
 
       final GoogleSignInAuthentication googleAuth =
@@ -27,38 +32,30 @@ class GoogleLogin {
         credential,
       );
 
-      // Extract Google user info
       final rawAccountId = googleUser.id;
       final rawDisplayName = googleUser.displayName ?? "";
       final names = rawDisplayName.split(" ");
       final rawFirstName = names.isNotEmpty ? names.first : "";
-      final rawLastName = names.length > 1 ? names.sublist(1).join(" ") : "";
 
-      // Helper to keep only alphabetic chars
-      String onlyAlphabets(String input) {
-        final regExp = RegExp(r'[a-zA-Z]+');
+      String onlyAlphabetsAndNumbers(String input) {
+        final regExp = RegExp(r'[a-zA-Z0-9]+');
         return regExp.allMatches(input).map((m) => m.group(0)!).join();
       }
 
-      // Sanitize inputs to pass backend validation
-      final accountId = onlyAlphabets(rawAccountId);
-      final firstName = onlyAlphabets(rawFirstName);
-      final lastName = onlyAlphabets(rawLastName);
+      final accountId = onlyAlphabetsAndNumbers(rawAccountId);
+      final firstName = onlyAlphabetsAndNumbers(rawFirstName);
 
-      // Fetch public IP for backend requirement
       final ip = await _getPublicIp();
 
       print("Account ID: $accountId");
       print("First Name: $firstName");
-      print("Last Name: $lastName");
       print("Public IP: $ip");
 
-      // Send sanitized data to backend
       await _storeUserInBackend(
+        context: context,
         accountId: accountId,
         email: googleUser.email,
         firstName: firstName,
-        lastName: lastName,
         ip: ip,
       );
 
@@ -69,7 +66,6 @@ class GoogleLogin {
     }
   }
 
-  // Get public IP from external service
   static Future<String> _getPublicIp() async {
     try {
       final response = await http.get(
@@ -85,38 +81,51 @@ class GoogleLogin {
     return '';
   }
 
-  // Send user data to backend
   static Future<void> _storeUserInBackend({
+    required BuildContext context,
     required String accountId,
     required String email,
     required String firstName,
-    required String lastName,
     required String ip,
   }) async {
-    final Map<String, dynamic> data = {
-      "accountId": accountId,
-      "email": email,
-      "firstName": firstName,
-      "lastName": lastName,
-      "ip": ip,
+    final Map<String, String> data = {
+      "accountId": accountId.toString(),
+      "email": email.toString(),
+      "firstName": firstName.toString(),
+      "ip": ip.toString(),
     };
 
     print("Sending user data to backend: $data");
 
     try {
-      final response = await http.post(
-        Uri.parse("${ApiConstants.baseUrl}/patients/google-auth"),
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-        },
-        body: jsonEncode(data),
+      final dio = HttpService.instance.dio;
+      final response = await dio.post(
+        '${ApiConstants.baseUrl}/patients/google-auth',
+        data: data,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+        ),
       );
 
+      print("Response Body: ${response.data}");
+
+      // ✅ Read cookies from the shared persistent jar
+      final cookies = await HttpService.instance.getCookies();
+      print("cookies verify $cookies");
+
       if (response.statusCode == 200) {
-        print("✅ User synced with backend: ${response.body}");
+        if (context.mounted) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const HomePage()),
+          );
+        }
+        print("✅ User synced with backend: ${response.data}");
       } else {
-        print("❌ Backend sync failed: ${response.statusCode} ${response.body}");
+        print("❌ Backend sync failed: ${response.statusCode} ${response.data}");
       }
     } catch (e) {
       print("Backend sync error: $e");
